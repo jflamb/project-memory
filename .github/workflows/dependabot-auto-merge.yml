@@ -1,16 +1,70 @@
 name: Dependabot Auto-Merge
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  schedule:
+    - cron: '17 11 * * *'
+  workflow_dispatch: {}
 
 permissions:
-  contents: write
-  pull-requests: write
-  checks: read
-  statuses: read
+  contents: read
+
+concurrency:
+  group: dependabot-auto-merge
+  cancel-in-progress: false
 
 jobs:
   auto-merge:
-    if: github.actor == 'dependabot[bot]'
-    uses: SlateLabs/github-project-automation/.github/workflows/dependabot-auto-merge.yml@main
+    name: Auto-merge safe Dependabot PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge passing non-major Dependabot PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prs="$(gh pr list --repo "$REPO" --author "app/dependabot" --state open --limit 20 \
+            --json number,title,headRefOid,mergeable,mergeStateStatus,statusCheckRollup)"
+          count="$(jq 'length' <<<"$prs")"
+          if [[ "$count" -eq 0 ]]; then
+            echo "No open Dependabot PRs."
+            exit 0
+          fi
+
+          while IFS=$'\t' read -r pr_num sha mergeable merge_state passed_cnt failed_cnt pending_cnt pr_title; do
+            if grep -qi 'major' <<<"$pr_title"; then
+              echo "::notice::Skipping major-labeled PR #${pr_num}: ${pr_title}"
+              continue
+            fi
+            if grep -Eqi 'from v?[0-9]+([.\-][^ ]*)? to v?[0-9]+' <<<"$pr_title"; then
+              from_maj="$(printf '%s' "$pr_title" | sed -E 's/.*[Ff]rom v?([0-9]+).*/\1/')"
+              to_maj="$(printf '%s' "$pr_title" | sed -E 's/.*[Tt]o v?([0-9]+).*/\1/')"
+              if [[ "$from_maj" =~ ^[0-9]+$ && "$to_maj" =~ ^[0-9]+$ && "$to_maj" -gt "$from_maj" ]]; then
+                echo "::notice::Skipping major version bump PR #${pr_num}: ${pr_title}"
+                continue
+              fi
+            fi
+            if grep -Eqi 'requirement from .* to ' <<<"$pr_title"; then
+              echo "::notice::Skipping range requirement bump PR #${pr_num}: ${pr_title}"
+              continue
+            fi
+            if [[ "$mergeable" != "MERGEABLE" || "$merge_state" != "CLEAN" || "$failed_cnt" -gt 0 || "$pending_cnt" -gt 0 || "$passed_cnt" -eq 0 ]]; then
+              echo "::notice::Skipping PR #${pr_num} (mergeable=${mergeable}, state=${merge_state}, pass=${passed_cnt}, fail=${failed_cnt}, pend=${pending_cnt})."
+              continue
+            fi
+            echo "Merging PR #${pr_num} (${sha}): ${pr_title}"
+            gh pr merge "$pr_num" --repo "$REPO" --squash --delete-branch --match-head-commit "$sha" || true
+          done < <(jq -r '.[] | [
+            .number,
+            .headRefOid,
+            .mergeable,
+            .mergeStateStatus,
+            ([.statusCheckRollup[]? | select((.conclusion // .state) == "SUCCESS")] | length),
+            ([.statusCheckRollup[]? | select((.conclusion // .state) | IN("FAILURE","ERROR","TIMED_OUT","ACTION_REQUIRED"))] | length),
+            ([.statusCheckRollup[]? | select((.status // .state) | IN("IN_PROGRESS","QUEUED","PENDING","EXPECTED"))] | length),
+            .title
+          ] | @tsv' <<<"$prs")
