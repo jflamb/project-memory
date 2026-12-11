@@ -1,0 +1,29 @@
+* text=auto eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.eot binary
+*.pdf binary
+*.zip binary
+*.gz binary
+
+# Collapse lockfiles and generated assets in GitHub diffs
+package-lock.json linguist-generated=true
+pnpm-lock.yaml linguist-generated=true
+uv.lock linguist-generated=true
+*.min.js linguist-generated=true
+*.min.css linguist-generated=true
+*.bundle.js linguist-generated=true
+dist/** linguist-generated=true
+**/lamplight/** linguist-generated=true
+**/golden*.json linguist-generated=true
+**/baseline*.json linguist-generated=true
