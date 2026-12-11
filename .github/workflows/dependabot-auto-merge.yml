@@ -14,20 +14,20 @@ concurrency:
 
 jobs:
   auto-merge:
-    name: Auto-merge safe Dependabot PRs
+    name: Auto-merge passing Dependabot PRs
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - name: Merge passing non-major Dependabot PRs
+      - name: Merge passing Dependabot PRs and refresh stale branches
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          prs="$(gh pr list --repo "$REPO" --author "app/dependabot" --state open --limit 20 \
+          prs="$(gh pr list --repo "$REPO" --author "app/dependabot" --state open --limit 30 \
             --json number,title,headRefOid,mergeable,mergeStateStatus,statusCheckRollup)"
           count="$(jq 'length' <<<"$prs")"
           if [[ "$count" -eq 0 ]]; then
@@ -36,24 +36,21 @@ jobs:
           fi
 
           while IFS=$'\t' read -r pr_num sha mergeable merge_state passed_cnt failed_cnt pending_cnt pr_title; do
-            if grep -qi 'major' <<<"$pr_title"; then
-              echo "::notice::Skipping major-labeled PR #${pr_num}: ${pr_title}"
+            if [[ "$mergeable" == "CONFLICTING" ]]; then
+              last_body="$(gh pr view "$pr_num" --repo "$REPO" --json comments --jq '.comments[-1].body // ""' 2>/dev/null || true)"
+              if [[ "$last_body" != "@dependabot rebase" ]]; then
+                echo "Requesting Dependabot rebase for conflicted PR #${pr_num}: ${pr_title}"
+                gh pr comment "$pr_num" --repo "$REPO" --body "@dependabot rebase" || true
+              fi
               continue
             fi
-            if grep -Eqi 'from v?[0-9]+([.\-][^ ]*)? to v?[0-9]+' <<<"$pr_title"; then
-              from_maj="$(printf '%s' "$pr_title" | sed -E 's/.*[Ff]rom v?([0-9]+).*/\1/')"
-              to_maj="$(printf '%s' "$pr_title" | sed -E 's/.*[Tt]o v?([0-9]+).*/\1/')"
-              if [[ "$from_maj" =~ ^[0-9]+$ && "$to_maj" =~ ^[0-9]+$ && "$to_maj" -gt "$from_maj" ]]; then
-                echo "::notice::Skipping major version bump PR #${pr_num}: ${pr_title}"
-                continue
-              fi
-            fi
-            if grep -Eqi 'requirement from .* to ' <<<"$pr_title"; then
-              echo "::notice::Skipping range requirement bump PR #${pr_num}: ${pr_title}"
+            if [[ "$merge_state" == "BEHIND" && "$failed_cnt" -eq 0 && "$pending_cnt" -eq 0 ]]; then
+              echo "Updating behind branch for PR #${pr_num}: ${pr_title}"
+              gh api "repos/$REPO/pulls/${pr_num}/update-branch" --method PUT >/dev/null || true
               continue
             fi
             if [[ "$mergeable" != "MERGEABLE" || "$merge_state" != "CLEAN" || "$failed_cnt" -gt 0 || "$pending_cnt" -gt 0 || "$passed_cnt" -eq 0 ]]; then
-              echo "::notice::Skipping PR #${pr_num} (mergeable=${mergeable}, state=${merge_state}, pass=${passed_cnt}, fail=${failed_cnt}, pend=${pending_cnt})."
+              echo "::notice::Skipping PR #${pr_num} (mergeable=${mergeable}, state=${merge_state}, pass=${passed_cnt}, fail=${failed_cnt}, pend=${pending_cnt}): ${pr_title}"
               continue
             fi
             echo "Merging PR #${pr_num} (${sha}): ${pr_title}"
