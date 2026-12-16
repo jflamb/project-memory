@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      checks: read
+      statuses: read
       contents: write
       pull-requests: write
     steps:
